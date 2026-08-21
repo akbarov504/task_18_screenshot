@@ -1,5 +1,7 @@
+import os
 import time
 import logging
+import tempfile
 import requests
 import subprocess
 from datetime import datetime, timezone
@@ -24,7 +26,7 @@ FORMAT_MAP = {
 CAMERA_STREAMS = {
     "in": {
         "api_type": "INSIDE",
-        "device": "/dev/v4l/by-path/platform-xhci-hcd.10.auto-usb-0:1:1.0-video-index0",
+        "device": "/dev/v4l/by-path/platform-xhci-hcd.0.auto-usb-0:1.2:1.0-video-index0",
     },
     "out": {
         "api_type": "OUTSIDE",
@@ -55,22 +57,37 @@ def auth_headers(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
 def capture_screenshot(device: str, video_size: str, scale: str) -> bytes:
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-f", "v4l2",
-        "-input_format", "mjpeg",
-        "-video_size", video_size,
-        "-i", device,
-        "-frames:v", "1",
-        "-vf", f"scale={scale}",
-        "-f", "webp",
-        "pipe:1",
-    ]
-    proc = subprocess.run(cmd, capture_output=True, timeout=15)
-    if proc.returncode != 0:
-        raise RuntimeError(f"ffmpeg xato: {proc.stderr.decode(errors='ignore')}")
-    return proc.stdout
+    with tempfile.NamedTemporaryFile(suffix=".webp", delete=False) as tmp:
+        tmp_path = tmp.name
+
+    try:
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-f", "v4l2",
+            "-input_format", "mjpeg",
+            "-video_size", video_size,
+            "-i", device,
+            "-frames:v", "1",
+            "-vf", f"scale={scale}",
+            tmp_path,
+        ]
+        proc = subprocess.run(cmd, capture_output=True, timeout=15)
+        if proc.returncode != 0:
+            raise RuntimeError(f"ffmpeg xato: {proc.stderr.decode(errors='ignore')}")
+
+        with open(tmp_path, "rb") as f:
+            image_bytes = f.read()
+
+        if not image_bytes:
+            raise RuntimeError("ffmpeg bo'sh fayl qaytardi")
+
+        return image_bytes
+    finally:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
 
 def get_upload_url(file_name: str, token: str) -> str:
     resp = requests.post(
