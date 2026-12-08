@@ -7,6 +7,7 @@ import subprocess
 from datetime import datetime, timezone
 
 TOKEN_URL = "http://127.0.0.1:8787/token"
+DEVICE_INFO_URL = "http://127.0.0.1:8787/info"
 UPLOAD_URL_ENDPOINT = "https://dev-gw.tracksafe365.com/services/glsstream/api/google-cloud-storage/upload-url"
 NOTIFY_ENDPOINT = "https://dev-gw.tracksafe365.com/services/glsstream/api/screenshots"
 
@@ -26,11 +27,21 @@ FORMAT_MAP = {
 CAMERA_STREAMS = {
     "in": {
         "api_type": "INSIDE",
-        "device": "/dev/v4l/by-path/platform-xhci-hcd.0.auto-usb-0:1.2:1.0-video-index0",
+        "virtual_device": "/dev/video43",   # IN_VIRTUAL_VIDEO_DEVICE_2
+        "virtual_size": "1280x720",
+        "real_device": "/dev/v4l/by-path/platform-xhci-hcd.0.auto-usb-0:1.3:1.0-video-index0",
+        "real_size": "1920x1080",
+        "real_input_format": "mjpeg",
+        "real_pixel_format": None,
     },
     "out": {
         "api_type": "OUTSIDE",
-        "device": "/dev/v4l/by-path/platform-xhci-hcd.0.auto-usb-0:1.3:1.0-video-index0",
+        "virtual_device": "/dev/video42",   # OUT_VIRTUAL_VIDEO_DEVICE_2
+        "virtual_size": "1280x720",
+        "real_device": "/dev/v4l/by-path/platform-rkisp-vir1-video-index0",
+        "real_size": "1920x1080",
+        "real_input_format": None,
+        "real_pixel_format": "nv12",
     },
 }
 
@@ -43,31 +54,47 @@ log = logging.getLogger("screenshot_app")
 def get_token_info() -> dict:
     resp = requests.get(TOKEN_URL, timeout=5)
     resp.raise_for_status()
-    data = resp.json()
+    token = resp.json().get("token")
+    if not token:
+        raise RuntimeError("/token javobida token topilmadi")
 
-    token = data.get("token")
-    truck_id = data.get("truck_id")
+    resp = requests.get(DEVICE_INFO_URL, headers=auth_headers(token), timeout=10)
+    resp.raise_for_status()
+    truck_id = resp.json().get("truckId")
+    if truck_id is None:
+        raise RuntimeError(f"/info javobida truckId topilmadi: {resp.text}")
 
-    if not token or not truck_id:
-        raise RuntimeError(f"/token javobida token yoki truck_id topilmadi: {data}")
-
-    return {"token": token, "truck_id": truck_id}
+    return {"token": token, "truck_id": str(truck_id)}
 
 def auth_headers(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
-def capture_screenshot(device: str, video_size: str, scale: str) -> bytes:
+def _ffmpeg_input_args(cam: dict) -> list:
+    if os.path.exists(cam["virtual_device"]):
+        return ["-f", "v4l2", "-video_size", cam["virtual_size"],
+                "-i", cam["virtual_device"]]
+
+    if not os.path.exists(cam["real_device"]):
+        raise RuntimeError(
+            f"kamera topilmadi: {cam['virtual_device']} ham, {cam['real_device']} ham yo'q"
+        )
+
+    args = ["-f", "v4l2"]
+    if cam["real_input_format"]:
+        args += ["-input_format", cam["real_input_format"]]
+    if cam["real_pixel_format"]:
+        args += ["-pixel_format", cam["real_pixel_format"]]
+    args += ["-video_size", cam["real_size"], "-i", cam["real_device"]]
+    return args
+
+def capture_screenshot(cam: dict, scale: str) -> bytes:
     with tempfile.NamedTemporaryFile(suffix=".webp", delete=False) as tmp:
         tmp_path = tmp.name
 
     try:
         cmd = [
-            "ffmpeg",
-            "-y",
-            "-f", "v4l2",
-            "-input_format", "mjpeg",
-            "-video_size", video_size,
-            "-i", device,
+            "ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+            *_ffmpeg_input_args(cam),
             "-frames:v", "1",
             "-vf", f"scale={scale}",
             tmp_path,
@@ -156,8 +183,7 @@ def process_one_camera(camera_key: str, truck_id: str, token: str, fmt_key: str)
     )
 
     log.info("[%s] screenshot olinmoqda...", camera_key)
-    video_size = fmt["scale"].replace(":", "x")
-    image_bytes = capture_screenshot(cam["device"], video_size, fmt["scale"])
+    image_bytes = capture_screenshot(cam, fmt["scale"])
     filesize = len(image_bytes)
 
     log.info("[%s] upload-url so'ralmoqda...", camera_key)
