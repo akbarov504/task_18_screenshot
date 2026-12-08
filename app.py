@@ -3,6 +3,8 @@ import time
 import logging
 import tempfile
 import requests
+from PIL import Image
+import io
 import subprocess
 from datetime import datetime, timezone
 
@@ -16,6 +18,7 @@ SCREENSHOT_TYPE = "screenshot"
 CAMERA_TYPE = "all"
 INTERVAL = 60
 SCREENSHOT_FORMAT = "p1080"
+WEBP_QUALITY = 80
 
 FORMAT_MAP = {
     "p1080": {"label": "P1080", "scale": "1920:1080"},
@@ -88,7 +91,7 @@ def _ffmpeg_input_args(cam: dict) -> list:
     return args
 
 def capture_screenshot(cam: dict, scale: str) -> bytes:
-    with tempfile.NamedTemporaryFile(suffix=".webp", delete=False) as tmp:
+    with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
         tmp_path = tmp.name
 
     try:
@@ -97,17 +100,21 @@ def capture_screenshot(cam: dict, scale: str) -> bytes:
             *_ffmpeg_input_args(cam),
             "-frames:v", "1",
             "-vf", f"scale={scale}",
+            "-q:v", "2",
             tmp_path,
         ]
         proc = subprocess.run(cmd, capture_output=True, timeout=15)
         if proc.returncode != 0:
             raise RuntimeError(f"ffmpeg xato: {proc.stderr.decode(errors='ignore')}")
 
-        with open(tmp_path, "rb") as f:
-            image_bytes = f.read()
+        # ffmpeg'da libwebp yo'q: JPEG olib, Pillow bilan WebP'ga o'giramiz
+        with Image.open(tmp_path) as img:
+            buf = io.BytesIO()
+            img.save(buf, format="WEBP", quality=WEBP_QUALITY)
 
+        image_bytes = buf.getvalue()
         if not image_bytes:
-            raise RuntimeError("ffmpeg bo'sh fayl qaytardi")
+            raise RuntimeError("WebP bo'sh fayl qaytardi")
 
         return image_bytes
     finally:
